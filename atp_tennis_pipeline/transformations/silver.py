@@ -1,5 +1,6 @@
 from pyspark import pipelines as dp
 from pyspark.sql import functions as F
+from pyspark.sql import Window
 
 INT_COLS = [
     "draw_size", "match_num", "winner_id", "winner_seed", "winner_ht",
@@ -12,6 +13,12 @@ DOUBLE_COLS = ["winner_age", "loser_age"]
 
 
 @dp.materialized_view(name="silver_matches", comment="Cleaned, typed ATP tour matches (Davis Cup removed)")
+@dp.expect_or_fail("has_match_key", "tourney_id IS NOT NULL AND match_num IS NOT NULL")      # can't identify the match → stop
+@dp.expect_or_drop("has_both_players", "winner_id IS NOT NULL AND loser_id IS NOT NULL")    # useless without players → drop
+@dp.expect_or_drop("has_date", "tourney_date IS NOT NULL")                                  # can't place it in time → drop
+@dp.expect("known_surface", "surface IN ('Hard', 'Clay', 'Grass', 'Carpet')")               # unusual surface → warn
+@dp.expect("positive_minutes", "minutes IS NULL OR minutes > 0")                            # 0 or negative length → warn
+@dp.expect("stats_for_completed", "match_status != 'completed' OR w_svpt IS NOT NULL")      # finished match missing stats → warn
 def silver_matches():
     df = spark.read.table("bronze_matches")                                       # read from bronze in this pipeline
 
@@ -33,8 +40,15 @@ def silver_matches():
              .when(F.col("score").contains("DEF"), "default")
              .otherwise("completed")
         )
-        .filter(F.col("tourney_level") != "D")                                    # drop Davis Cup
-        .drop("_ingested_at", "_rescued_data")                                    # not needed past bronze
+             .filter(F.col("tourney_level") != "D")                                    # drop Davis Cup
+            .withColumn(                                                              # number each version of a match, newest = 1
+                "_version_rank",
+                F.row_number().over(
+                    Window.partitionBy("tourney_id", "match_num").orderBy(F.col("_ingested_at").desc())
+                ),
+            )
+            .filter(F.col("_version_rank") == 1)                                      # keep only the newest version
+            .drop("_version_rank", "_ingested_at", "_rescued_data")                   # helpers not needed past here
     )
 
 
