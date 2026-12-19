@@ -1,0 +1,704 @@
+{
+  "datasets": [
+    {
+      "name": "2c421cc2",
+      "displayName": "surface_dominance",
+      "queryLines": [
+        "-- top 3 players by win % on each surface (completed matches, min 30)\r\n",
+        "WITH results AS (\r\n",
+        "  SELECT f.winner_id AS player_id, t.surface, 1 AS won\r\n",
+        "  FROM workspace.tennis_pipeline.gold_fact_match f\r\n",
+        "  JOIN workspace.tennis_pipeline.gold_dim_tournament t USING (tourney_id)\r\n",
+        "  WHERE f.match_status = 'completed'\r\n",
+        "  UNION ALL\r\n",
+        "  SELECT f.loser_id, t.surface, 0\r\n",
+        "  FROM workspace.tennis_pipeline.gold_fact_match f\r\n",
+        "  JOIN workspace.tennis_pipeline.gold_dim_tournament t USING (tourney_id)\r\n",
+        "  WHERE f.match_status = 'completed'\r\n",
+        ")\r\n",
+        "\r\n",
+        "SELECT p.player_name, r.surface,\r\n",
+        "       COUNT(*)                 AS matches,\r\n",
+        "       SUM(won)                 AS wins,\r\n",
+        "       ROUND(100 * AVG(won), 1) AS win_pct\r\n",
+        "FROM results r\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_player p USING (player_id)\r\n",
+        "GROUP BY ALL\r\n",
+        "HAVING COUNT(*) >= 30\r\n",
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY r.surface ORDER BY win_pct DESC) <= 3\r\n",
+        "ORDER BY r.surface, win_pct DESC"
+      ]
+    },
+    {
+      "name": "d2e4d7be",
+      "displayName": "top_upsets",
+      "queryLines": [
+        "-- top 10 biggest ranking gaps where the underdog won (completed matches only)\r\n",
+        "SELECT\r\n",
+        "  d.date                                   AS match_date,\r\n",
+        "  t.tourney_name,\r\n",
+        "  f.round,\r\n",
+        "  w.player_name                            AS winner,\r\n",
+        "  f.winner_rank,\r\n",
+        "  l.player_name                            AS loser,\r\n",
+        "  f.loser_rank,\r\n",
+        "  f.winner_rank - f.loser_rank             AS rank_gap,\r\n",
+        "  f.score\r\n",
+        "FROM workspace.tennis_pipeline.gold_fact_match f\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_player     w ON f.winner_id = w.player_id   -- player as winner\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_player     l ON f.loser_id  = l.player_id   -- same table as loser\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_tournament t USING (tourney_id)\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_date       d USING (date_key)\r\n",
+        "WHERE f.match_status = 'completed'\r\n",
+        "  AND f.is_upset = TRUE\r\n",
+        "  AND f.loser_rank <= 10                              -- loser was a top-10 player\r\n",
+        "  AND COALESCE(f.winner_entry, '') != 'PR'            -- winner not using a protected ranking\r\n",
+        "ORDER BY rank_gap DESC\r\n",
+        "LIMIT 10"
+      ]
+    },
+    {
+      "name": "aec4b871",
+      "displayName": "ace_leaders",
+      "queryLines": [
+        "-- average aces per match, per player (matches with stats only, min 50 matches)\r\n",
+        "WITH serve AS (\r\n",
+        "  SELECT winner_id AS player_id, w_ace AS aces\r\n",
+        "  FROM workspace.tennis_pipeline.gold_fact_match\r\n",
+        "  WHERE match_status = 'completed' AND w_ace IS NOT NULL\r\n",
+        "  UNION ALL\r\n",
+        "  SELECT loser_id, l_ace\r\n",
+        "  FROM workspace.tennis_pipeline.gold_fact_match\r\n",
+        "  WHERE match_status = 'completed' AND l_ace IS NOT NULL\r\n",
+        ")\r\n",
+        "SELECT p.player_name, p.height_cm,\r\n",
+        "       COUNT(*)                AS matches,\r\n",
+        "       SUM(s.aces)             AS total_aces,\r\n",
+        "       ROUND(AVG(s.aces), 1)   AS aces_per_match\r\n",
+        "FROM serve s\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_player p USING (player_id)\r\n",
+        "GROUP BY ALL\r\n",
+        "HAVING COUNT(*) >= 50\r\n",
+        "ORDER BY aces_per_match DESC\r\n",
+        "LIMIT 10"
+      ]
+    },
+    {
+      "name": "52227a19",
+      "displayName": "slam_finals",
+      "queryLines": [
+        "-- every Grand Slam final in the data: champion, runner-up, score\r\n",
+        "SELECT\r\n",
+        "  t.year,\r\n",
+        "  t.tourney_name,\r\n",
+        "  w.player_name   AS champion,\r\n",
+        "  l.player_name   AS runner_up,\r\n",
+        "  f.score\r\n",
+        "FROM workspace.tennis_pipeline.gold_fact_match f\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_tournament t USING (tourney_id)\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_player     w ON f.winner_id = w.player_id\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_player     l ON f.loser_id  = l.player_id\r\n",
+        "WHERE t.level_name = 'Grand Slam'\r\n",
+        "  AND f.round = 'F'                                  -- finals only\r\n",
+        "ORDER BY t.year, t.tourney_date"
+      ]
+    },
+    {
+      "name": "d54b949a",
+      "displayName": "slams_by_era",
+      "queryLines": [
+        "-- Grand Slam titles per year, grouped by era\r\n",
+        "SELECT\r\n",
+        "  t.year,\r\n",
+        "  CASE\r\n",
+        "    WHEN w.player_name IN ('Novak Djokovic', 'Rafael Nadal', 'Roger Federer') THEN 'Big 3'\r\n",
+        "    WHEN w.player_name IN ('Carlos Alcaraz', 'Jannik Sinner')                 THEN 'Alcaraz & Sinner'\r\n",
+        "    ELSE 'Others'\r\n",
+        "  END                     AS era_group,\r\n",
+        "  COUNT(*)                AS slam_titles\r\n",
+        "FROM workspace.tennis_pipeline.gold_fact_match f\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_tournament t USING (tourney_id)\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_player     w ON f.winner_id = w.player_id\r\n",
+        "WHERE t.level_name = 'Grand Slam' AND f.round = 'F'\r\n",
+        "GROUP BY ALL\r\n",
+        "ORDER BY t.year, era_group"
+      ]
+    },
+    {
+      "name": "51d7e330",
+      "displayName": "height_vs_aces",
+      "queryLines": [
+        "-- every player with 30+ matches with stats: height vs aces per match\r\n",
+        "WITH serve AS (\r\n",
+        "  SELECT winner_id AS player_id, w_ace AS aces\r\n",
+        "  FROM workspace.tennis_pipeline.gold_fact_match\r\n",
+        "  WHERE match_status = 'completed' AND w_ace IS NOT NULL\r\n",
+        "  UNION ALL\r\n",
+        "  SELECT loser_id, l_ace\r\n",
+        "  FROM workspace.tennis_pipeline.gold_fact_match\r\n",
+        "  WHERE match_status = 'completed' AND l_ace IS NOT NULL\r\n",
+        ")\r\n",
+        "SELECT p.player_name, p.height_cm, ROUND(AVG(s.aces), 1) AS aces_per_match\r\n",
+        "FROM serve s\r\n",
+        "JOIN workspace.tennis_pipeline.gold_dim_player p USING (player_id)\r\n",
+        "WHERE p.height_cm IS NOT NULL\r\n",
+        "GROUP BY ALL\r\n",
+        "HAVING COUNT(*) >= 30"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "c4669cda",
+      "displayName": "Overview",
+      "layout": [
+        {
+          "widget": {
+            "name": "grand-slam-titles-by-era",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "d54b949a",
+                  "fields": [
+                    {
+                      "name": "era_group",
+                      "expression": "`era_group`"
+                    },
+                    {
+                      "name": "year",
+                      "expression": "`year`"
+                    },
+                    {
+                      "name": "sum(slam_titles)",
+                      "expression": "SUM(`slam_titles`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Grand Slam titles by era",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "layout": "stack"
+              },
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "year",
+                  "axis": {
+                    "title": "Year"
+                  },
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(slam_titles)",
+                  "axis": {
+                    "title": "Slam titles"
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "era_group",
+                  "legend": {
+                    "title": "Era group"
+                  },
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "natural-order"
+                    }
+                  }
+                },
+                "label": {
+                  "show": false
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 3,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "taller-players-serve-aces",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "51d7e330",
+                  "fields": [
+                    {
+                      "name": "player_name",
+                      "expression": "`player_name`"
+                    },
+                    {
+                      "name": "height_cm",
+                      "expression": "`height_cm`"
+                    },
+                    {
+                      "name": "aces_per_match",
+                      "expression": "`aces_per_match`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Height vs Aces: Taller players serve more aces",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "colors": [
+                  "#AD8BE7"
+                ]
+              },
+              "widgetType": "scatter",
+              "encodings": {
+                "x": {
+                  "fieldName": "height_cm",
+                  "axis": {
+                    "title": "Height (cm)"
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "y": {
+                  "fieldName": "aces_per_match",
+                  "axis": {
+                    "title": "Aces per match"
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "extra": [
+                  {
+                    "fieldName": "player_name"
+                  }
+                ]
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 9,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "top-3-win-percent-by-surface-min-30-matches",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2c421cc2",
+                  "fields": [
+                    {
+                      "name": "surface",
+                      "expression": "`surface`"
+                    },
+                    {
+                      "name": "player_name",
+                      "expression": "`player_name`"
+                    },
+                    {
+                      "name": "win_pct",
+                      "expression": "`win_pct`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Top 3 win % by surface (min 30 matches)",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "layout": "group"
+              },
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "player_name",
+                  "axis": {
+                    "title": "Player"
+                  },
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "win_pct",
+                  "axis": {
+                    "title": "Win %"
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "surface",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "label": {
+                  "show": true
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "biggest-upsets-underdogs-beating-top-10-players",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "d2e4d7be",
+                  "fields": [
+                    {
+                      "name": "match_date",
+                      "expression": "`match_date`"
+                    },
+                    {
+                      "name": "tourney_name",
+                      "expression": "`tourney_name`"
+                    },
+                    {
+                      "name": "winner",
+                      "expression": "`winner`"
+                    },
+                    {
+                      "name": "winner_rank",
+                      "expression": "`winner_rank`"
+                    },
+                    {
+                      "name": "loser",
+                      "expression": "`loser`"
+                    },
+                    {
+                      "name": "loser_rank",
+                      "expression": "`loser_rank`"
+                    },
+                    {
+                      "name": "score",
+                      "expression": "`score`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Biggest upsets: underdogs beating top-10 players",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "match_date",
+                    "displayName": "Date"
+                  },
+                  {
+                    "fieldName": "tourney_name",
+                    "displayName": "Tournament"
+                  },
+                  {
+                    "fieldName": "winner",
+                    "displayName": "Winner"
+                  },
+                  {
+                    "fieldName": "winner_rank",
+                    "displayName": "Winner rank"
+                  },
+                  {
+                    "fieldName": "loser",
+                    "displayName": "Loser"
+                  },
+                  {
+                    "fieldName": "loser_rank",
+                    "displayName": "Loser rank"
+                  },
+                  {
+                    "fieldName": "score",
+                    "displayName": "Score"
+                  }
+                ]
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 15,
+            "width": 11,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "ace-leaders-aces-per-match-min-50",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "aec4b871",
+                  "fields": [
+                    {
+                      "name": "aces_per_match",
+                      "expression": "`aces_per_match`"
+                    },
+                    {
+                      "name": "player_name",
+                      "expression": "`player_name`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Ace leaders: aces per match (min 50 matches)",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "colors": [
+                  "#AD8BE7"
+                ]
+              },
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "aces_per_match",
+                  "axis": {
+                    "title": "Aces per match"
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "y": {
+                  "fieldName": "player_name",
+                  "axis": {
+                    "title": "Player"
+                  },
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 9,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "every-grand-slam-final-2017-2026",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "52227a19",
+                  "fields": [
+                    {
+                      "name": "year",
+                      "expression": "`year`"
+                    },
+                    {
+                      "name": "tourney_name",
+                      "expression": "`tourney_name`"
+                    },
+                    {
+                      "name": "champion",
+                      "expression": "`champion`"
+                    },
+                    {
+                      "name": "runner_up",
+                      "expression": "`runner_up`"
+                    },
+                    {
+                      "name": "score",
+                      "expression": "`score`"
+                    }
+                  ],
+                  "disaggregated": true,
+                  "orders": [
+                    {
+                      "direction": "DESC",
+                      "expression": "`year`"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "showDescription": true,
+                "title": {
+                  "value": "Every Grand Slam final, 2017–2026",
+                  "fields": []
+                },
+                "description": {
+                  "value": "Wimbledon 2020 cancelled (COVID). 2026 includes the Australian Open and Roland Garros only.",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "year",
+                    "displayName": "Year"
+                  },
+                  {
+                    "fieldName": "tourney_name",
+                    "displayName": "Tournament"
+                  },
+                  {
+                    "fieldName": "champion",
+                    "displayName": "Champion"
+                  },
+                  {
+                    "fieldName": "runner_up",
+                    "displayName": "Runner-up"
+                  },
+                  {
+                    "fieldName": "score",
+                    "displayName": "Score"
+                  }
+                ],
+                "rowOrder": [
+                  {
+                    "by": "column-reversed",
+                    "field": {
+                      "index": 0
+                    }
+                  }
+                ]
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 21,
+            "width": 11,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "8324225d",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "# ATP Tennis 2017–2026\n",
+                    "\n",
+                    "Who dominates each surface, how the Big 3 era ended, and what makes a big server: built on a Databricks Lakeflow pipeline (Auto Loader → Bronze → Silver → Gold star schema).\n",
+                    "\n",
+                    "Data: Jeff Sackmann / Tennis Abstract (CC BY-NC-SA 4.0). 2026 data runs to Roland Garros."
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 3
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "applyModeEnabled": false
+  }
+}
