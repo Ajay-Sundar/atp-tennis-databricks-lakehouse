@@ -85,7 +85,7 @@ def gold_fact_match():
              .otherwise(F.col("winner_rank") > F.col("loser_rank"))
         )
         .select(
-            "match_key", "tourney_id", "date_key", "winner_id", "loser_id",
+            "match_key", "tourney_id", "date_key", "winner_id", "loser_id", "is_upset",
             "round", "best_of", "score", "match_status", "minutes",
             "winner_seed", "loser_seed", "winner_entry", "loser_entry",
             "winner_rank", "loser_rank", "winner_rank_points", "loser_rank_points",
